@@ -889,7 +889,7 @@ func TestValidId(t *testing.T) {
 			input:        "my-design",
 			wantID:       "my-design",
 			wantIsID:     false,
-			wantRequests: 1,
+			wantRequests: 0,
 		},
 		{
 			name:         "given an exact ID that is also a prefix of another ID when ValidId then the exact ID wins",
@@ -927,6 +927,17 @@ func TestValidId(t *testing.T) {
 			requests := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests++
+				if id, ok := strings.CutPrefix(r.URL.Path, "/api/pattern/"); ok {
+					// A full ID is confirmed with one request for that ID.
+					for _, known := range tt.ids {
+						if known == id {
+							_, _ = fmt.Fprintf(w, `{"id":%q}`, known)
+							return
+						}
+					}
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
 				if got := r.URL.Query().Get("pagesize"); got != "10000" {
 					t.Errorf("GetID sent pagesize=%q, want %q", got, "10000")
 				}

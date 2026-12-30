@@ -411,7 +411,7 @@ func TestUndeployByID(t *testing.T) {
 		patternYAML = "name: sample-design\nservices:\n  app:\n    type: Application\n"
 	)
 
-	idListURL := testContext.BaseURL + "/api/pattern?populate=pattern_file&pagesize=10000"
+	idListURL := testContext.BaseURL + "/api/pattern?pagesize=10000"
 	patternURL := testContext.BaseURL + "/api/pattern/" + designID
 	deployURL := testContext.BaseURL + "/api/pattern/deploy"
 	idListBody := fmt.Sprintf(`{"patterns":[{"id":%q,"name":"sample-design"}]}`, designID)
@@ -614,12 +614,19 @@ func TestUndeployByID(t *testing.T) {
 					httpmock.NewStringResponder(tc.status, tc.body))
 				httpmock.RegisterResponder(http.MethodGet, testContext.BaseURL+"/api/pattern?pagesize=10000",
 					httpmock.NewStringResponder(tc.status, tc.body))
+				httpmock.RegisterResponder(http.MethodGet, testContext.BaseURL+"/api/pattern/"+tc.arg,
+					httpmock.NewStringResponder(http.StatusNotFound, `{"error":"design not found"}`))
 
 				DesignCmd.SetArgs([]string{"undeploy", tc.arg})
 				err := DesignCmd.Execute()
 				require.Error(t, err)
 				utils.AssertMeshkitErrorsEqual(t, err, ErrDesignNotFound(tc.arg))
-				assert.Zero(t, httpmock.GetCallCountInfo()["GET "+testContext.BaseURL+"/api/pattern/"+tc.arg])
+				// A design ID is looked up once by ID; the design itself is never fetched.
+				wantLookups := 0
+				if tc.arg == designID {
+					wantLookups = 1
+				}
+				assert.Equal(t, wantLookups, httpmock.GetCallCountInfo()["GET "+testContext.BaseURL+"/api/pattern/"+tc.arg])
 				assert.Zero(t, httpmock.GetCallCountInfo()["DELETE "+testContext.BaseURL+"/api/pattern/"+tc.arg])
 				assert.Zero(t, httpmock.GetCallCountInfo()["DELETE "+deployURL])
 			})
@@ -647,7 +654,7 @@ func TestUndeployExactNameBeatsIDPrefix(t *testing.T) {
 	utils.TokenFlag = utils.GetToken(t)
 
 	const designID = "cafe0001-0000-4000-8000-000000000001"
-	idListURL := testContext.BaseURL + "/api/pattern?populate=pattern_file&pagesize=10000"
+	idListURL := testContext.BaseURL + "/api/pattern?pagesize=10000"
 	nameListURL := testContext.BaseURL + "/api/pattern?pagesize=10000"
 	searchListURL := testContext.BaseURL + "/api/pattern?pagesize=10000&search=cafe"
 	patternURL := testContext.BaseURL + "/api/pattern/" + designID

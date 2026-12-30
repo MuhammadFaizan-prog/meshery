@@ -76,7 +76,6 @@ teardown_file() {
 contexts:
   local:
     endpoint: http://localhost:9081
-token: <redacted>
     platform: docker
     provider: Meshery
 current-context: local

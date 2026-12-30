@@ -44,7 +44,7 @@ func TestCloneDesign(t *testing.T) {
 	list := utils.NewGoldenFile(t, "clone.design.list.response.golden", fixturesDir).Load()
 	view := utils.NewGoldenFile(t, "clone.design.view.response.golden", fixturesDir).Load()
 
-	idListURL := base + "/api/pattern?populate=pattern_file&pagesize=10000"
+	idListURL := base + "/api/pattern?pagesize=10000"
 	nameListURL := base + "/api/pattern?pagesize=10000"
 	cloneURL := base + "/api/pattern/clone/" + cloneNginxID
 
@@ -87,7 +87,7 @@ func TestCloneDesign(t *testing.T) {
 		{
 			name:      "an object response is accepted too",
 			args:      []string{"clone", cloneNginxID, "-n", "copy"},
-			gets:      []get{{idListURL, list}},
+			gets:      []get{{idListURL, list}, {base + "/api/pattern/" + cloneNginxID, view}},
 			cloneCode: 200,
 			cloneResp: `{"id": "` + cloneNewID + `", "name": "copy"}`,
 			wantName:  "copy",
@@ -96,7 +96,7 @@ func TestCloneDesign(t *testing.T) {
 		{
 			name:      "an unreadable response still reports the clone",
 			args:      []string{"clone", cloneNginxID, "-n", "copy"},
-			gets:      []get{{idListURL, list}},
+			gets:      []get{{idListURL, list}, {base + "/api/pattern/" + cloneNginxID, view}},
 			cloneCode: 200,
 			cloneResp: `ok`,
 			wantName:  "copy",
@@ -105,7 +105,7 @@ func TestCloneDesign(t *testing.T) {
 		{
 			name:        "server failure keeps its message",
 			args:        []string{"clone", cloneNginxID, "-n", "copy"},
-			gets:        []get{{idListURL, list}},
+			gets:        []get{{idListURL, list}, {base + "/api/pattern/" + cloneNginxID, view}},
 			cloneCode:   500,
 			cloneResp:   "database is locked",
 			wantName:    "copy",

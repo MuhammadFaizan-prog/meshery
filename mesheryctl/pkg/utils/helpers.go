@@ -745,10 +745,9 @@ func StringInSlice(str string, slice []string) bool {
 
 // GetID returns a array of IDs from meshery server endpoint /api/{configurations}
 func GetID(mesheryServerUrl, configuration string) ([]string, error) {
-	populatePrefix := ""
-	if configuration == "pattern" {
-		populatePrefix = "populate=pattern_file&"
-	}
+	// Only the ID of each item is read, so the list is requested without
+	// populate=pattern_file: every design file in the response can make it too
+	// large for a remote provider to answer in time.
 	configType := configuration + "s"
 	var idList []string
 	seen := map[string]bool{}
@@ -763,9 +762,9 @@ func GetID(mesheryServerUrl, configuration string) ([]string, error) {
 	for page := 0; page < maxPages; page++ {
 		var url string
 		if page == 0 {
-			url = fmt.Sprintf("%s/api/%s?%spagesize=%d", mesheryServerUrl, configuration, populatePrefix, pageSize)
+			url = fmt.Sprintf("%s/api/%s?pagesize=%d", mesheryServerUrl, configuration, pageSize)
 		} else {
-			url = fmt.Sprintf("%s/api/%s?%spagesize=%d&page=%d", mesheryServerUrl, configuration, populatePrefix, pageSize, page)
+			url = fmt.Sprintf("%s/api/%s?pagesize=%d&page=%d", mesheryServerUrl, configuration, pageSize, page)
 		}
 
 		req, err := NewRequest("GET", url, nil)
@@ -1083,7 +1082,7 @@ func ValidId(mesheryServerUrl, args string, configuration string) (string, bool,
 	if strings.TrimSpace(args) == "" {
 		return "", false, ErrInvalidArgument(errors.New("name or ID cannot be empty"))
 	}
-	configID, err := GetID(mesheryServerUrl, configuration)
+	configID, err := idCandidates(mesheryServerUrl, args, configuration)
 	if err == nil {
 		var matches []string
 		for _, id := range configID {

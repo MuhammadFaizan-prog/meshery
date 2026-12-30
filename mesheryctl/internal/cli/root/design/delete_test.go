@@ -97,10 +97,11 @@ func TestDeleteCmd(t *testing.T) {
 			Args:             []string{"delete", nonExistentID},
 			ExpectedResponse: "",
 			URLs: []utils.MockURL{
+				{Method: "GET", URL: testContext.BaseURL + "/api/pattern/" + nonExistentID, Response: "delete.error.response.golden", ResponseCode: 404},
 				{Method: "GET", URL: testContext.BaseURL + "/api/pattern?pagesize=10000", Response: "delete.idList.response.golden", ResponseCode: 200},
 				{
 					Method:       "GET",
-					URL:          testContext.BaseURL + "/api/pattern?populate=pattern_file&pagesize=10000",
+					URL:          testContext.BaseURL + "/api/pattern?pagesize=10000",
 					Response:     "delete.idList.response.golden",
 					ResponseCode: 200,
 				},
@@ -179,7 +180,7 @@ func TestDeleteCmd(t *testing.T) {
 				{Method: "GET", URL: testContext.BaseURL + "/api/pattern?pagesize=10000", Response: "delete.ambiguousIdList.response.golden", ResponseCode: 200},
 				{
 					Method:       "GET",
-					URL:          testContext.BaseURL + "/api/pattern?populate=pattern_file&pagesize=10000",
+					URL:          testContext.BaseURL + "/api/pattern?pagesize=10000",
 					Response:     "delete.ambiguousIdList.response.golden",
 					ResponseCode: 200,
 				},
@@ -349,7 +350,7 @@ func TestDeleteExactNameBeatsIDPrefix(t *testing.T) {
 	utils.TokenFlag = utils.GetToken(t)
 
 	const designID = "cafe0001-0000-4000-8000-000000000001"
-	idListURL := testContext.BaseURL + "/api/pattern?populate=pattern_file&pagesize=10000"
+	idListURL := testContext.BaseURL + "/api/pattern?pagesize=10000"
 	nameListURL := testContext.BaseURL + "/api/pattern?pagesize=10000"
 	searchListURL := testContext.BaseURL + "/api/pattern?pagesize=10000&search=cafe"
 	deleteURL := testContext.BaseURL + "/api/pattern/" + designID

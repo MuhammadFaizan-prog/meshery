@@ -35,5 +35,5 @@ setup() {
 @test "mesheryctl design view with nonexistent design throws an error" {
   run $MESHERYCTL_BIN design view "nonexistent-design"
   assert_failure
-  assert_output --partial "not found"
+  assert_output --partial "No Design found"
 }

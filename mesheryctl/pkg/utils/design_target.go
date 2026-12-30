@@ -14,6 +14,17 @@ func ResolveDesignTarget(baseURL, target string) (string, bool, error) {
 	if trimmed == "" {
 		return ValidId(baseURL, target, "pattern")
 	}
+	// A full ID is confirmed with one request. Only when the server does not
+	// know it is the list read, since the target may still be a name.
+	if isFullID(trimmed) && trimmed != nilID {
+		id, found, err := lookupConfigurationID(baseURL, "pattern", trimmed)
+		if err != nil {
+			return "", false, err
+		}
+		if found {
+			return id, true, nil
+		}
+	}
 	names, err := getNameIDs(baseURL, "pattern", "")
 	if err != nil {
 		return "", false, err

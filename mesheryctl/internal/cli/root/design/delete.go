@@ -102,6 +102,12 @@ mesheryctl design delete -f [file | URL]
 						errors.GetCode(err) == utils.ErrIDLookupUnstableCode {
 						return err
 					}
+					// A target shaped like a design ID is neither a file nor a URL,
+					// so the failed lookup is the error to report: reading it as a
+					// file would only say that its path is invalid.
+					if utils.LooksLikeID(target) {
+						return ErrDeleteDesign(err, target)
+					}
 					// If the server is unreachable or another network error occurs,
 					// fall through to treat target as a file path so the descriptive
 					// file-read error is surfaced instead of an obscure ID error.

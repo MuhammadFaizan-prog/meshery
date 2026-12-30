@@ -17,8 +17,14 @@ setup() {
   assert_output --partial "imported" || assert_output --partial "Design ID" || assert_output --partial "saved"
 
   # Extract and store design ID for subsequent tests
-  DESIGN_ID=$(echo "$output" | grep -o '[0-9a-f]\{8\}')
-  echo "$DESIGN_ID" > "$TESTDATA_DIR/id"
+  DESIGN_ID=$(echo "$output" | grep -o '[0-9a-f]\{8\}' | head -n 1)
+
+  # Import prints a short ID. Store the full one from the design list when it
+  # is there: a short ID is matched against every design the account holds,
+  # while a full ID is confirmed with one request.
+  run $MESHERYCTL_BIN design list --page 1
+  FULL_DESIGN_ID=$(echo "$output" | grep -o "${DESIGN_ID}-[0-9a-f-]\{27\}" | head -n 1)
+  echo "${FULL_DESIGN_ID:-$DESIGN_ID}" > "$TESTDATA_DIR/id"
 }
 
 @test "mesheryctl design import with an invalid path displays an error message" {

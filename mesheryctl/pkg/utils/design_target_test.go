@@ -17,11 +17,22 @@ func TestResolveDesignTarget(t *testing.T) {
 		uuidName  = "dc76a1b2-0000-4000-8000-000000000001"
 	)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if id, ok := strings.CutPrefix(r.URL.Path, "/api/pattern/"); ok {
+			for _, known := range []string{cafe, logger, spaced, uuidNamed} {
+				if strings.EqualFold(known, id) {
+					_, _ = fmt.Fprintf(w, `{"id":%q}`, known)
+					return
+				}
+			}
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		_, _ = fmt.Fprintf(w, `{"patterns":[{"id":%q,"name":"cafe"},{"id":%q,"name":"logger"},{"id":%q,"name":" cafe "},{"id":%q,"name":%q},{"id":"9c000000-0000-4000-8000-000000000005","name":%q}]}`,
 			cafe, logger, spaced, uuidNamed, uuidName, strings.ToUpper(logger))
 	}))
 	defer server.Close()
 	setupAuthenticatedContext(t, server.URL)
+	_ = SetupMeshkitLoggerTesting(t, false)
 
 	for input, want := range map[string]string{
 		"cafe":                  cafe,
