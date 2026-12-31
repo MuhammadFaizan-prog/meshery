@@ -10,7 +10,7 @@ import type {
   TestCase,
   TestResult,
 } from '@playwright/test/reporter';
-import { evaluateSkips, type SkippedTest } from './skipGate';
+import { evaluateSkips, testsThatDidNotRun, type SkippedTest } from './skipGate';
 
 interface TestTableRow {
   provider: string;
@@ -74,7 +74,11 @@ class MyReporter implements Reporter {
   onTestEnd(test: TestCase, result: TestResult): void {
     const status = test.outcome();
     if (status === 'skipped') {
-      this.skippedTests.push({ title: test.title, tags: test.tags });
+      this.skippedTests.push({
+        title: test.title,
+        tags: test.tags,
+        expectedStatus: test.expectedStatus,
+      });
     }
     const project = test.parent?.project()?.name ?? 'Unknown';
     const projectUse = test.parent?.project()?.use as { provider?: string } | undefined;
@@ -214,6 +218,17 @@ ${failedTest.snippet ? `**Code Snippet:**\n\`\`\`\n${failedTest.snippet}\n\`\`\`
     // Playwright step, which the workflow's outcome gate then turns into a
     // failed job. Local runs keep self-skipping freely.
     if (process.env.CI) {
+      // Tests that never started because an earlier test in their serial
+      // group (or a setup project) failed are reported by Playwright as
+      // skipped too. They are listed for context, not counted: the failure
+      // that stopped them is what fails the run.
+      const didNotRun = testsThatDidNotRun(this.skippedTests);
+      if (didNotRun.length > 0) {
+        console.log(
+          `E2E skip-budget gate: ${didNotRun.length} test(s) did not run because an earlier ` +
+            `failure stopped them (not counted as skips):\n${didNotRun.map((t) => `- ${t}`).join('\n')}`,
+        );
+      }
       const violations = evaluateSkips(this.skippedTests);
       if (violations.length > 0) {
         console.error(

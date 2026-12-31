@@ -26,6 +26,19 @@ export const REQUIRED_IN_CI_TAG = '@required-in-ci';
 export interface SkippedTest {
   title: string;
   tags: string[];
+  /**
+   * The test's `expectedStatus` as Playwright reports it. Playwright gives
+   * both of these the outcome `skipped`, and this field is what tells them
+   * apart:
+   * - `'skipped'`: the test or its describe declared the skip (`test.skip`,
+   *   `test.fixme`, `describe.skip`, or a conditional `test.skip(...)` that
+   *   fired while the test ran). This is what the gate budgets.
+   * - anything else: the test was scheduled to run but never started, for
+   *   example because an earlier test in the same `describe.serial` failed,
+   *   or a setup project it depends on failed. Playwright's own reporters
+   *   call this "did not run".
+   */
+  expectedStatus: string;
 }
 
 export interface SkipAllowlistEntry {
@@ -107,15 +120,35 @@ export const SKIP_ALLOWLIST: SkipAllowlistEntry[] = [
 ];
 
 /**
+ * True when the test declared its own skip, false when it was skipped only
+ * because it never got to run (see `SkippedTest.expectedStatus`).
+ */
+export function isDeclaredSkip(test: SkippedTest): boolean {
+  return test.expectedStatus === 'skipped';
+}
+
+/**
+ * Titles of the tests that did not run because something before them failed.
+ * They are not skip-budget violations: the failure that stopped them already
+ * fails the run, and telling a reader to allowlist them would point at the
+ * wrong fix. The reporter lists them separately for context.
+ */
+export function testsThatDidNotRun(skipped: SkippedTest[]): string[] {
+  return skipped.filter((test) => !isDeclaredSkip(test)).map((test) => test.title);
+}
+
+/**
  * Return one violation message per skipped test that CI must not accept:
  * a required-in-CI test that skipped, or a skip with no allowlist entry.
- * An empty array means the run's skips are within budget.
+ * Only declared skips count; tests that did not run because an earlier
+ * failure stopped them are left to that failure. An empty array means the
+ * run's skips are within budget.
  */
 export function evaluateSkips(skipped: SkippedTest[]): string[] {
   const allowlisted = new Set(SKIP_ALLOWLIST.map((entry) => entry.title));
   const violations: string[] = [];
 
-  for (const test of skipped) {
+  for (const test of skipped.filter(isDeclaredSkip)) {
     if (test.tags.includes(REQUIRED_IN_CI_TAG)) {
       violations.push(
         `Required-in-CI test skipped: "${test.title}". Its preconditions are ` +
