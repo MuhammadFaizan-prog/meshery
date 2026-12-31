@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -312,5 +313,92 @@ func TestAnalyze_GoEngineRelationshipOnlyChain(t *testing.T) {
 	wantPath := []string{"Role/wildcard-role", "RoleBinding/wildcard-rb", "ServiceAccount/app-sa", "Pod/app-pod"}
 	if len(got.Findings) != 1 || !reflect.DeepEqual(got.Findings[0].Path, wantPath) {
 		t.Fatalf("got findings %+v, want path %v", got.Findings, wantPath)
+	}
+}
+
+func TestAnalyze_SystemAuthenticatedGroupReachesServiceAccounts(t *testing.T) {
+	authenticated := []interface{}{map[string]interface{}{"kind": "Group", "apiGroup": "rbac.authorization.k8s.io", "name": "system:authenticated"}}
+	prodSA := makeComp("00000000-0000-4000-8000-000000000072", "ServiceAccount", "app-sa", map[string]interface{}{"metadata": map[string]interface{}{"name": "app-sa", "namespace": "prod"}}, false)
+	devSA := makeComp("00000000-0000-4000-8000-000000000073", "ServiceAccount", "dev-sa", map[string]interface{}{"metadata": map[string]interface{}{"name": "dev-sa", "namespace": "dev"}}, false)
+	prodDep := makeComp("00000000-0000-4000-8000-000000000074", "Deployment", "app", map[string]interface{}{
+		"metadata": map[string]interface{}{"name": "app", "namespace": "prod"},
+		"spec":     map[string]interface{}{"template": map[string]interface{}{"spec": map[string]interface{}{"serviceAccountName": "app-sa"}}},
+	}, false)
+
+	cases := []struct {
+		name      string
+		role      *component.ComponentDefinition
+		binding   *component.ComponentDefinition
+		severity  Severity
+		scope     string
+		blast     int
+		wantPath  []string
+		wantIDs   []string
+		absentIDs []string
+	}{
+		{
+			name: "ClusterRoleBinding to ClusterRole",
+			role: makeComp("00000000-0000-4000-8000-000000000070", "ClusterRole", "wild", map[string]interface{}{"metadata": map[string]interface{}{"name": "wild"}, "rules": wildcardRules()}, false),
+			binding: makeComp("00000000-0000-4000-8000-000000000071", "ClusterRoleBinding", "everyone", map[string]interface{}{
+				"metadata": map[string]interface{}{"name": "everyone"},
+				"roleRef":  map[string]interface{}{"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "wild"},
+				"subjects": authenticated,
+			}, false),
+			severity: SeverityCritical,
+			scope:    "cluster",
+			blast:    4,
+			wantPath: []string{"ClusterRole/wild", "ClusterRoleBinding/everyone", "ServiceAccount/app-sa", "Deployment/app"},
+			wantIDs:  []string{"00000000-0000-4000-8000-000000000072", "00000000-0000-4000-8000-000000000073", "00000000-0000-4000-8000-000000000074"},
+		},
+		{
+			name: "RoleBinding to Role",
+			role: makeComp("00000000-0000-4000-8000-000000000070", "Role", "wild", map[string]interface{}{"metadata": map[string]interface{}{"name": "wild", "namespace": "prod"}, "rules": wildcardRules()}, false),
+			binding: makeComp("00000000-0000-4000-8000-000000000071", "RoleBinding", "everyone", map[string]interface{}{
+				"metadata": map[string]interface{}{"name": "everyone", "namespace": "prod"},
+				"roleRef":  map[string]interface{}{"kind": "Role", "name": "wild"},
+				"subjects": authenticated,
+			}, false),
+			severity: SeverityHigh,
+			scope:    "namespace:prod",
+			blast:    4,
+			wantPath: []string{"Role/wild", "RoleBinding/everyone", "ServiceAccount/app-sa", "Deployment/app"},
+			wantIDs:  []string{"00000000-0000-4000-8000-000000000072", "00000000-0000-4000-8000-000000000073", "00000000-0000-4000-8000-000000000074"},
+		},
+		{
+			name: "system:unauthenticated does not reach ServiceAccounts",
+			role: makeComp("00000000-0000-4000-8000-000000000070", "ClusterRole", "wild", map[string]interface{}{"metadata": map[string]interface{}{"name": "wild"}, "rules": wildcardRules()}, false),
+			binding: makeComp("00000000-0000-4000-8000-000000000071", "ClusterRoleBinding", "anonymous", map[string]interface{}{
+				"metadata": map[string]interface{}{"name": "anonymous"},
+				"roleRef":  map[string]interface{}{"kind": "ClusterRole", "name": "wild"},
+				"subjects": []interface{}{map[string]interface{}{"kind": "Group", "name": "system:unauthenticated"}},
+			}, false),
+			severity:  SeverityCritical,
+			scope:     "cluster",
+			blast:     1,
+			wantPath:  []string{"ClusterRole/wild", "ClusterRoleBinding/anonymous"},
+			absentIDs: []string{"00000000-0000-4000-8000-000000000072", "00000000-0000-4000-8000-000000000073", "00000000-0000-4000-8000-000000000074"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Analyze(design.PatternFile{Components: []*component.ComponentDefinition{tc.role, tc.binding, prodSA, devSA, prodDep}})
+			if len(got.Findings) != 1 {
+				t.Fatalf("got %d findings, want 1: %+v", len(got.Findings), got.Findings)
+			}
+			f := got.Findings[0]
+			if f.Severity != tc.severity || f.Scope != tc.scope || f.BlastRadius != tc.blast || !reflect.DeepEqual(f.Path, tc.wantPath) {
+				t.Fatalf("got severity=%s scope=%s blast=%d path=%v, want %s %s %d %v", f.Severity, f.Scope, f.BlastRadius, f.Path, tc.severity, tc.scope, tc.blast, tc.wantPath)
+			}
+			for _, id := range tc.wantIDs {
+				if !slices.Contains(f.ComponentIDs, id) {
+					t.Fatalf("ComponentIDs %v missing %s", f.ComponentIDs, id)
+				}
+			}
+			for _, id := range tc.absentIDs {
+				if slices.Contains(f.ComponentIDs, id) {
+					t.Fatalf("ComponentIDs %v unexpectedly contains %s", f.ComponentIDs, id)
+				}
+			}
+		})
 	}
 }

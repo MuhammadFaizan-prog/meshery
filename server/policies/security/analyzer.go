@@ -220,7 +220,9 @@ func bindingMatchesSA(b, sa *component.ComponentDefinition) (bool, bool) {
 		sub := asMap(item)
 		kind, name := asString(sub["kind"]), asString(sub["name"])
 		if kind == "Group" {
-			if name == "system:serviceaccounts" {
+			// system:authenticated contains every ServiceAccount, the same as
+			// system:serviceaccounts. The binding still decides the scope.
+			if name == "system:serviceaccounts" || name == "system:authenticated" {
 				return true, true
 			}
 			if ns, ok := strings.CutPrefix(name, "system:serviceaccounts:"); ok && ns == compNamespace(sa) {
