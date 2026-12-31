@@ -1380,3 +1380,46 @@ func TestGetBoardStatCalculation(t *testing.T) {
 		}
 	}
 }
+
+func TestQueryError(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"prometheus bad_data", http.StatusBadRequest, `{"status":"error","errorType":"bad_data","error":"1:7: parse error: unclosed left parenthesis"}`, "1:7: parse error: unclosed left parenthesis"},
+		{"prometheus execution", http.StatusUnprocessableEntity, `{"status":"error","errorType":"execution","error":"many-to-many matching not allowed"}`, "many-to-many matching not allowed"},
+		{"grafana 400", http.StatusBadRequest, `{"message":"bad request data"}`, ""},
+		{"no error type", http.StatusBadRequest, `{"status":"error","error":"bad request"}`, ""},
+		{"not json", http.StatusBadRequest, "Client sent an HTTP request to an HTTPS server.", ""},
+		{"server error", http.StatusServiceUnavailable, `{"status":"error","errorType":"timeout","error":"query timed out"}`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+
+			_, err := New(srv.URL, "", nil).QueryRange(context.Background(), "prom", url.Values{"query": {"sum(up"}})
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			got := QueryError(err)
+			if tc.want == "" {
+				if got != nil {
+					t.Fatalf("QueryError(%v) = %v, want nil", err, got)
+				}
+				return
+			}
+			if got == nil || got.Error() != tc.want {
+				t.Fatalf("QueryError(%v) = %v, want %q", err, got, tc.want)
+			}
+		})
+	}
+	if QueryError(errors.New("connection refused")) != nil {
+		t.Fatal("QueryError on a non-API error should be nil")
+	}
+}

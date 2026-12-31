@@ -494,6 +494,12 @@ func grafanaQueryError(err error, dsRef string) (int, error) {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return http.StatusBadGateway, ErrTelemetryGrafanaAuth(err)
 	}
+	// The datasource answered and rejected the query itself (invalid PromQL,
+	// too many points, ...). Report Prometheus' reason with a 400, as the direct
+	// Prometheus handlers do, instead of blaming the Grafana URL or credential.
+	if queryErr := grafana.QueryError(err); queryErr != nil {
+		return http.StatusBadRequest, ErrTelemetryPrometheusQuery(queryErr)
+	}
 	return http.StatusBadGateway, ErrTelemetryGrafana(err, "datasource query")
 }
 

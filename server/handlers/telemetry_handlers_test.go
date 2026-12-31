@@ -694,13 +694,23 @@ func TestGrafanaTelemetryQueryRange_SurfacesResolvedDatasourceRetryError(t *test
 		name           string
 		retryCode      int
 		retryBody      string
+		wantStatus     int
 		wantCode       string
 		wantBatchError string
 	}{
 		{
 			name:           "400 PromQL error",
 			retryCode:      http.StatusBadRequest,
+			retryBody:      `{"status":"error","errorType":"bad_data","error":"parse error"}`,
+			wantStatus:     http.StatusBadRequest,
+			wantCode:       ErrTelemetryPrometheusQueryCode,
+			wantBatchError: "Prometheus rejected the query: parse error",
+		},
+		{
+			name:           "400 without a Prometheus error type",
+			retryCode:      http.StatusBadRequest,
 			retryBody:      `{"status":"error","error":"parse error"}`,
+			wantStatus:     http.StatusBadGateway,
 			wantCode:       ErrTelemetryGrafanaCode,
 			wantBatchError: "parse error",
 		},
@@ -708,6 +718,7 @@ func TestGrafanaTelemetryQueryRange_SurfacesResolvedDatasourceRetryError(t *test
 			name:           "403 forbidden",
 			retryCode:      http.StatusForbidden,
 			retryBody:      `{"message":"permission denied"}`,
+			wantStatus:     http.StatusBadGateway,
 			wantCode:       ErrTelemetryGrafanaAuthCode,
 			wantBatchError: "permission denied",
 		},
@@ -749,8 +760,8 @@ func TestGrafanaTelemetryQueryRange_SurfacesResolvedDatasourceRetryError(t *test
 			rec := httptest.NewRecorder()
 			h.GrafanaTelemetryQueryRangeHandler(rec, req, nil, nil, provider)
 
-			if rec.Code != http.StatusBadGateway {
-				t.Fatalf("single query status = %d, want 502 (body=%s)", rec.Code, rec.Body.String())
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("single query status = %d, want %d (body=%s)", rec.Code, tc.wantStatus, rec.Body.String())
 			}
 			var singleResp struct {
 				Code string `json:"code"`

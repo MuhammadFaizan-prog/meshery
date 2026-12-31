@@ -116,6 +116,27 @@ func StatusCode(err error) int {
 	return 0
 }
 
+// QueryError returns the message Prometheus gave for rejecting a query proxied
+// through Grafana, or nil when err is any other failure. Only a 400 or 422 whose
+// body is a Prometheus API error ({"status":"error","errorType":...,"error":...})
+// matches, so Grafana's own 400s (such as a malformed datasource request) are
+// still reported as Grafana failures.
+func QueryError(err error) error {
+	var apiErr *apiError
+	if !errors.As(err, &apiErr) || (apiErr.StatusCode != http.StatusBadRequest && apiErr.StatusCode != http.StatusUnprocessableEntity) {
+		return nil
+	}
+	var resp struct {
+		Status    string `json:"status"`
+		ErrorType string `json:"errorType"`
+		Error     string `json:"error"`
+	}
+	if json.Unmarshal([]byte(apiErr.Body), &resp) != nil || resp.Status != "error" || resp.ErrorType == "" || resp.Error == "" {
+		return nil
+	}
+	return errors.New(resp.Error)
+}
+
 // do issues a request against the Grafana API and returns the response body.
 // Non-2xx responses are surfaced as *apiError carrying the status and a trimmed body.
 func (c *Client) do(ctx context.Context, method, path string, query url.Values, responseLimit int) ([]byte, error) {
