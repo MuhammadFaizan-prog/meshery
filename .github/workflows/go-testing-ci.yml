@@ -196,6 +196,7 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'push' }}
         uses: stefanzweifel/git-auto-commit-action@v7
         with:
+          skip_push: true
           commit_message: "[Meshery] Sync Go Unit Test Results - ${{ github.sha }}"
           commit_options: "--signoff"
           repository: qa
@@ -203,6 +204,27 @@ jobs:
           commit_user_email: ci@meshery.io
         env:
           GITHUB_TOKEN: ${{ secrets.GH_ACCESS_TOKEN }}
+
+      - name: Push to qa (retry on concurrent pushes)
+        if: ${{ !cancelled() && github.event_name == 'push' }}
+        working-directory: qa
+        run: |
+          set -euo pipefail
+          # Other jobs push results to meshery/qa at the same time; rebase and retry.
+          for attempt in 1 2 3 4 5; do
+            if git push origin HEAD:master; then
+              exit 0
+            fi
+            echo "::warning::qa push rejected; rebasing on origin/master (attempt ${attempt}/5)"
+            sleep $((attempt * 5))
+            git -c user.name=meshery-ci -c user.email=ci@meshery.io pull --rebase origin master || {
+              git rebase --abort >/dev/null 2>&1 || true
+              echo "::error::rebase on origin/master failed; aborting qa push"
+              exit 1
+            }
+          done
+          echo "::error::could not push results to meshery/qa after 5 attempts"
+          exit 1
   golangci-cli:
     strategy:
       matrix:
@@ -275,6 +297,7 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'push' }}
         uses: stefanzweifel/git-auto-commit-action@v7
         with:
+          skip_push: true
           commit_message: "[Mesheryctl] Sync Go Unit Test Results - ${{ github.sha }}"
           commit_options: "--signoff"
           repository: qa
@@ -282,6 +305,27 @@ jobs:
           commit_user_email: ci@meshery.io
         env:
           GITHUB_TOKEN: ${{ secrets.GH_ACCESS_TOKEN }}
+
+      - name: Push to qa (retry on concurrent pushes)
+        if: ${{ !cancelled() && github.event_name == 'push' }}
+        working-directory: qa
+        run: |
+          set -euo pipefail
+          # Other jobs push results to meshery/qa at the same time; rebase and retry.
+          for attempt in 1 2 3 4 5; do
+            if git push origin HEAD:master; then
+              exit 0
+            fi
+            echo "::warning::qa push rejected; rebasing on origin/master (attempt ${attempt}/5)"
+            sleep $((attempt * 5))
+            git -c user.name=meshery-ci -c user.email=ci@meshery.io pull --rebase origin master || {
+              git rebase --abort >/dev/null 2>&1 || true
+              echo "::error::rebase on origin/master failed; aborting qa push"
+              exit 1
+            }
+          done
+          echo "::error::could not push results to meshery/qa after 5 attempts"
+          exit 1
   build-mesheryctl:
     name: Build Meshery Binaries
     runs-on: ubuntu-24.04
