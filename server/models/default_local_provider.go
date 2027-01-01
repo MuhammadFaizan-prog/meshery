@@ -21,6 +21,9 @@ import (
 	"github.com/meshery/schemas/models/core"
 	"k8s.io/client-go/util/homedir"
 
+	git "github.com/go-git/go-git/v5"
+	gitconfig "github.com/go-git/go-git/v5/config"
+	"github.com/go-git/go-git/v5/storage/memory"
 	"github.com/gofrs/uuid"
 	"github.com/meshery/meshery/server/models/connections"
 	"github.com/meshery/meshery/server/models/httputil"
@@ -1449,27 +1452,12 @@ func (l *DefaultLocalProvider) RemotePatternFile(_ *http.Request, resourceURL, p
 
 	// Check if hostname is github
 	if parsedURL.Host == "github.com" {
-		parsedPath := strings.Split(parsedURL.Path, "/")
-		if len(parsedPath) < 3 {
-			return nil, fmt.Errorf("malformed URL: url should be of type github.com/<owner>/<repo>/[branch]")
-		}
-		if len(parsedPath) >= 4 && (parsedPath[3] == "tree" || parsedPath[3] == "blob") {
-			parsedPath = append(parsedPath[0:3], parsedPath[4:]...)
+		owner, repo, branch, importPath, err := parseGitHubImportURL(parsedURL.Path, path, githubRemoteBranches)
+		if err != nil {
+			return nil, err
 		}
 
-		owner := parsedPath[1]
-		repo := parsedPath[2]
-		// Left empty when the link names no branch: the walker then clones the default branch of the repo.
-		branch := ""
-
-		if len(parsedPath) >= 4 && parsedPath[3] != "" {
-			branch = parsedPath[3]
-		}
-		if path == "" && len(parsedPath) > 4 {
-			path = strings.Join(parsedPath[4:], "/")
-		}
-
-		pfs, err := githubRepoPatternScan(owner, repo, path, branch)
+		pfs, err := githubRepoPatternScan(owner, repo, importPath, branch)
 		if err != nil {
 			return nil, err
 		}
@@ -1567,26 +1555,11 @@ func (l *DefaultLocalProvider) RemoteFilterFile(_ *http.Request, resourceURL, pa
 
 	// Check if hostname is github
 	if parsedURL.Host == "github.com" {
-		parsedPath := strings.Split(parsedURL.Path, "/")
-		if len(parsedPath) < 3 {
-			return nil, fmt.Errorf("malformed URL: url should be of type github.com/<owner>/<repo>/[branch]")
+		owner, repo, branch, importPath, err := parseGitHubImportURL(parsedURL.Path, path, githubRemoteBranches)
+		if err != nil {
+			return nil, err
 		}
-		if len(parsedPath) >= 4 && (parsedPath[3] == "tree" || parsedPath[3] == "blob") {
-			parsedPath = append(parsedPath[0:3], parsedPath[4:]...)
-		}
-
-		owner := parsedPath[1]
-		repo := parsedPath[2]
-		// Left empty when the link names no branch: the walker then clones the default branch of the repo.
-		branch := ""
-
-		if len(parsedPath) >= 4 && parsedPath[3] != "" {
-			branch = parsedPath[3]
-		}
-		if path == "" && len(parsedPath) > 4 {
-			path = strings.Join(parsedPath[4:], "/")
-		}
-		ffs, err := githubRepoFilterScan(owner, repo, path, branch)
+		ffs, err := githubRepoFilterScan(owner, repo, importPath, branch)
 		if err != nil {
 			return nil, err
 		}
@@ -2486,6 +2459,71 @@ func (l *DefaultLocalProvider) SaveOrganization(_ string, organization *organiza
 // githubBaseURL is where GitHub repos are cloned from. Only tests change it, to point it at a local server, so a test
 // that can reach the GitHub imports must not call t.Parallel().
 var githubBaseURL = "https://github.com"
+
+// parseGitHubImportURL reads the owner, repo, branch and path from the path of a GitHub link such as
+// /<owner>/<repo>/tree/<branch>/<path>. A branch name can itself contain slashes (release/v1.2), so when more
+// than one segment follows the repo, the branch is the longest of the repo's branches that those segments start
+// with, as listed by listBranches. When none matches, or the list can't be read, the first segment is taken as
+// before, so a missing branch still fails at the clone. The branch is left empty when the link names none, and
+// path, when given, wins over the path in the link.
+func parseGitHubImportURL(urlPath, path string, listBranches func(owner, repo string) ([]string, error)) (owner, repo, branch, importPath string, err error) {
+	segments := strings.Split(urlPath, "/")
+	if len(segments) < 3 {
+		return "", "", "", "", fmt.Errorf("malformed URL: url should be of type github.com/<owner>/<repo>/[branch]")
+	}
+	if len(segments) >= 4 && (segments[3] == "tree" || segments[3] == "blob") {
+		segments = append(segments[0:3], segments[4:]...)
+	}
+
+	owner, repo = segments[1], segments[2]
+	rest := segments[3:]
+
+	branchSegments := 1
+	if len(rest) > 0 && rest[0] != "" {
+		branch = rest[0]
+		if len(rest) > 1 && listBranches != nil {
+			if branches, listErr := listBranches(owner, repo); listErr == nil {
+				ref := strings.Join(rest, "/")
+				for _, b := range branches {
+					if len(b) > len(branch) && (ref == b || strings.HasPrefix(ref, b+"/")) {
+						branch = b
+					}
+				}
+				branchSegments = strings.Count(branch, "/") + 1
+			}
+		}
+	}
+	importPath = path
+	if importPath == "" && len(rest) > branchSegments {
+		importPath = strings.Join(rest[branchSegments:], "/")
+	}
+
+	return owner, repo, branch, importPath, nil
+}
+
+// githubRemoteBranches lists the branch names of a GitHub repo without cloning it.
+func githubRemoteBranches(owner, repo string) ([]string, error) {
+	remote := git.NewRemote(memory.NewStorage(), &gitconfig.RemoteConfig{
+		Name: "origin",
+		URLs: []string{fmt.Sprintf("%s/%s/%s", githubBaseURL, owner, repo)},
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), remoteFileFetchTimeout)
+	defer cancel()
+
+	refs, err := remote.ListContext(ctx, &git.ListOptions{})
+	if err != nil {
+		return nil, err
+	}
+
+	branches := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		if ref.Name().IsBranch() {
+			branches = append(branches, ref.Name().Short())
+		}
+	}
+	return branches, nil
+}
 
 // githubRepoPatternScan & githubRepoFilterScan takes in github repo owner, repo name, path from where the file/files are needed
 // to be imported

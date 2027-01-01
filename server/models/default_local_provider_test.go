@@ -851,10 +851,13 @@ func TestLoadAllK8sContext_EmptyPageGuard(t *testing.T) {
 const (
 	stubMainCommit = "1111111111111111111111111111111111111111"
 	stubDevCommit  = "2222222222222222222222222222222222222222"
+	// stubReleaseCommit and stubReleaseV12Commit are the heads of the branches release and release/v1.2.
+	stubReleaseCommit    = "3333333333333333333333333333333333333333"
+	stubReleaseV12Commit = "4444444444444444444444444444444444444444"
 )
 
-// stubGitHub points GitHub imports at a local git server. Its repo has the default branch main and a branch named
-// dev. The returned function gives the commit the clone asked for; the server refuses to send it, so the clone
+// stubGitHub points GitHub imports at a local git server. Its repo has the default branch main and the branches
+// dev, release and release/v1.2. The returned function gives the commit the clone asked for; the server refuses to send it, so the clone
 // ends there. It changes githubBaseURL, so its tests must not run in parallel.
 func stubGitHub(t *testing.T) func() string {
 	t.Helper()
@@ -863,7 +866,9 @@ func stubGitHub(t *testing.T) func() string {
 	refs := pkt("# service=git-upload-pack\n") + "0000" +
 		pkt(stubMainCommit+" HEAD\x00symref=HEAD:refs/heads/main shallow agent=git/stub\n") +
 		pkt(stubDevCommit+" refs/heads/dev\n") +
-		pkt(stubMainCommit+" refs/heads/main\n") + "0000"
+		pkt(stubMainCommit+" refs/heads/main\n") +
+		pkt(stubReleaseCommit+" refs/heads/release\n") +
+		pkt(stubReleaseV12Commit+" refs/heads/release/v1.2\n") + "0000"
 
 	var wanted atomic.Value
 	wanted.Store("")
@@ -915,6 +920,10 @@ func TestRemoteFileGitHubBranch(t *testing.T) {
 		{"other branch", "https://github.com/owner/repo/tree/dev", stubDevCommit, ""},
 		{"other branch without tree", "https://github.com/owner/repo/dev", stubDevCommit, ""},
 		{"other branch with a path", "https://github.com/owner/repo/tree/dev/filters", stubDevCommit, ""},
+		{"branch with a slash", "https://github.com/owner/repo/tree/release/v1.2", stubReleaseV12Commit, ""},
+		{"branch with a slash and a path", "https://github.com/owner/repo/tree/release/v1.2/filters", stubReleaseV12Commit, ""},
+		{"branch with a slash, blob link", "https://github.com/owner/repo/blob/release/v1.2/filters/f.yaml", stubReleaseV12Commit, ""},
+		{"shorter branch that starts a longer one", "https://github.com/owner/repo/tree/release/filters", stubReleaseCommit, ""},
 		{"missing branch is still an error", "https://github.com/owner/repo/tree/master", "", `couldn't find remote ref "refs/heads/master"`},
 	}
 
@@ -935,5 +944,65 @@ func TestRemoteFileGitHubBranch(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestParseGitHubImportURL checks how a GitHub link is split into owner, repo, branch and path, including branch
+// names that contain slashes.
+func TestParseGitHubImportURL(t *testing.T) {
+	branches := []string{"main", "dev", "release", "release/v1.2", "feature/a/b"}
+	listBranches := func(owner, repo string) ([]string, error) {
+		if owner != "owner" || repo != "repo" {
+			t.Errorf("listed branches of %s/%s, want owner/repo", owner, repo)
+		}
+		return branches, nil
+	}
+	failingList := func(string, string) ([]string, error) { return nil, errors.New("network down") }
+
+	cases := []struct {
+		name       string
+		urlPath    string
+		path       string
+		list       func(owner, repo string) ([]string, error)
+		wantBranch string
+		wantPath   string
+		wantErr    bool
+	}{
+		{name: "no branch", urlPath: "/owner/repo", list: listBranches},
+		{name: "trailing slash", urlPath: "/owner/repo/", list: listBranches},
+		{name: "plain branch", urlPath: "/owner/repo/tree/dev", list: listBranches, wantBranch: "dev"},
+		{name: "plain branch with a path", urlPath: "/owner/repo/tree/dev/filters/a", list: listBranches, wantBranch: "dev", wantPath: "filters/a"},
+		{name: "branch with a slash", urlPath: "/owner/repo/tree/release/v1.2", list: listBranches, wantBranch: "release/v1.2"},
+		{name: "branch with a slash and a path", urlPath: "/owner/repo/tree/release/v1.2/designs", list: listBranches, wantBranch: "release/v1.2", wantPath: "designs"},
+		{name: "branch with two slashes, blob link", urlPath: "/owner/repo/blob/feature/a/b/x/y.yaml", list: listBranches, wantBranch: "feature/a/b", wantPath: "x/y.yaml"},
+		{name: "shorter branch wins only when the longer does not match", urlPath: "/owner/repo/tree/release/designs", list: listBranches, wantBranch: "release", wantPath: "designs"},
+		{name: "unknown branch keeps the first segment", urlPath: "/owner/repo/tree/nope/designs", list: listBranches, wantBranch: "nope", wantPath: "designs"},
+		{name: "list failure keeps the first segment", urlPath: "/owner/repo/tree/release/v1.2/designs", list: failingList, wantBranch: "release", wantPath: "v1.2/designs"},
+		{name: "given path wins", urlPath: "/owner/repo/tree/release/v1.2/designs", path: "other", list: listBranches, wantBranch: "release/v1.2", wantPath: "other"},
+		{name: "malformed", urlPath: "/owner", list: listBranches, wantErr: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			owner, repo, branch, path, err := parseGitHubImportURL(tc.urlPath, tc.path, tc.list)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected an error, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if owner != "owner" || repo != "repo" {
+				t.Errorf("got %s/%s, want owner/repo", owner, repo)
+			}
+			if branch != tc.wantBranch {
+				t.Errorf("branch = %q, want %q", branch, tc.wantBranch)
+			}
+			if path != tc.wantPath {
+				t.Errorf("path = %q, want %q", path, tc.wantPath)
+			}
+		})
 	}
 }
