@@ -2793,7 +2793,7 @@ func (l *DefaultLocalProvider) DeleteEvent(token string, eventID core.Uuid) erro
 	// A DELETE that matches no rows is not a database error, so a missing event
 	// has to be detected from the affected row count.
 	if result.RowsAffected == 0 {
-		return ErrResultNotFound(fmt.Errorf("event with id %s not found", eventID))
+		return httputil.WithProviderStatus(ErrResultNotFound(fmt.Errorf("event with id %s not found", eventID)), http.StatusNotFound)
 	}
 	return nil
 }
@@ -2810,7 +2810,7 @@ func (l *DefaultLocalProvider) BulkDeleteEvent(token string, eventIDs []*core.Uu
 		return result.Error
 	}
 	if result.RowsAffected == 0 {
-		return ErrResultNotFound(fmt.Errorf("none of the %d events were found", len(eventIDs)))
+		return httputil.WithProviderStatus(ErrResultNotFound(fmt.Errorf("none of the %d events were found", len(eventIDs))), http.StatusNotFound)
 	}
 	return nil
 }
