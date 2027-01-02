@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/gofrs/uuid"
 	"github.com/meshery/meshery/server/models/connections"
@@ -919,6 +920,7 @@ func TestRemoteFileGitHubBranch(t *testing.T) {
 		{"default branch named", "https://github.com/owner/repo/tree/main", stubMainCommit, ""},
 		{"other branch", "https://github.com/owner/repo/tree/dev", stubDevCommit, ""},
 		{"other branch without tree", "https://github.com/owner/repo/dev", stubDevCommit, ""},
+		{"markerless branch with a path", "https://github.com/owner/repo/release/v1.2/filters", stubReleaseCommit, ""},
 		{"other branch with a path", "https://github.com/owner/repo/tree/dev/filters", stubDevCommit, ""},
 		{"branch with a slash", "https://github.com/owner/repo/tree/release/v1.2", stubReleaseV12Commit, ""},
 		{"branch with a slash and a path", "https://github.com/owner/repo/tree/release/v1.2/filters", stubReleaseV12Commit, ""},
@@ -951,26 +953,31 @@ func TestRemoteFileGitHubBranch(t *testing.T) {
 // names that contain slashes.
 func TestParseGitHubImportURL(t *testing.T) {
 	branches := []string{"main", "dev", "release", "release/v1.2", "feature/a/b"}
-	listBranches := func(owner, repo string) ([]string, error) {
+	listBranches := func(_ context.Context, owner, repo string) ([]string, error) {
 		if owner != "owner" || repo != "repo" {
 			t.Errorf("listed branches of %s/%s, want owner/repo", owner, repo)
 		}
 		return branches, nil
 	}
-	failingList := func(string, string) ([]string, error) { return nil, errors.New("network down") }
+	failingList := func(context.Context, string, string) ([]string, error) { return nil, errors.New("network down") }
+	unexpectedList := func(context.Context, string, string) ([]string, error) {
+		t.Error("unexpected branch discovery")
+		return branches, nil
+	}
 
 	cases := []struct {
 		name       string
 		urlPath    string
 		path       string
-		list       func(owner, repo string) ([]string, error)
+		list       func(context.Context, string, string) ([]string, error)
 		wantBranch string
 		wantPath   string
 		wantErr    bool
 	}{
-		{name: "no branch", urlPath: "/owner/repo", list: listBranches},
-		{name: "trailing slash", urlPath: "/owner/repo/", list: listBranches},
-		{name: "plain branch", urlPath: "/owner/repo/tree/dev", list: listBranches, wantBranch: "dev"},
+		{name: "no branch", urlPath: "/owner/repo", list: unexpectedList},
+		{name: "trailing slash", urlPath: "/owner/repo/", list: unexpectedList},
+		{name: "plain branch", urlPath: "/owner/repo/tree/dev", list: unexpectedList, wantBranch: "dev"},
+		{name: "markerless branch with a path", urlPath: "/owner/repo/release/v1.2/filters", list: unexpectedList, wantBranch: "release", wantPath: "v1.2/filters"},
 		{name: "plain branch with a path", urlPath: "/owner/repo/tree/dev/filters/a", list: listBranches, wantBranch: "dev", wantPath: "filters/a"},
 		{name: "branch with a slash", urlPath: "/owner/repo/tree/release/v1.2", list: listBranches, wantBranch: "release/v1.2"},
 		{name: "branch with a slash and a path", urlPath: "/owner/repo/tree/release/v1.2/designs", list: listBranches, wantBranch: "release/v1.2", wantPath: "designs"},
@@ -984,7 +991,7 @@ func TestParseGitHubImportURL(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			owner, repo, branch, path, err := parseGitHubImportURL(tc.urlPath, tc.path, tc.list)
+			owner, repo, branch, path, err := parseGitHubImportURL(t.Context(), tc.urlPath, tc.path, tc.list)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("expected an error, got nil")
@@ -1005,4 +1012,25 @@ func TestParseGitHubImportURL(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestParseGitHubImportURLDiscoveryTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), remoteFileFetchTimeout)
+		defer cancel()
+
+		var lookupErr error
+		list := func(listCtx context.Context, _, _ string) ([]string, error) {
+			<-listCtx.Done()
+			lookupErr = listCtx.Err()
+			return nil, lookupErr
+		}
+		_, _, branch, path, err := parseGitHubImportURL(ctx, "/owner/repo/tree/release/v1.2/filters", "", list)
+		if lookupErr != context.DeadlineExceeded || ctx.Err() != nil {
+			t.Fatalf("discovery must time out before the scan deadline: discovery = %v, import = %v", lookupErr, ctx.Err())
+		}
+		if err != nil || branch != "release" || path != "v1.2/filters" {
+			t.Fatalf("expected fallback to release and v1.2/filters, got %q, %q, %v", branch, path, err)
+		}
+	})
 }

@@ -1452,12 +1452,15 @@ func (l *DefaultLocalProvider) RemotePatternFile(_ *http.Request, resourceURL, p
 
 	// Check if hostname is github
 	if parsedURL.Host == "github.com" {
-		owner, repo, branch, importPath, err := parseGitHubImportURL(parsedURL.Path, path, githubRemoteBranches)
+		ctx, cancel := context.WithTimeout(context.Background(), remoteFileFetchTimeout)
+		defer cancel()
+
+		owner, repo, branch, importPath, err := parseGitHubImportURL(ctx, parsedURL.Path, path, githubRemoteBranches)
 		if err != nil {
 			return nil, err
 		}
 
-		pfs, err := githubRepoPatternScan(owner, repo, importPath, branch)
+		pfs, err := githubRepoPatternScan(ctx, owner, repo, importPath, branch)
 		if err != nil {
 			return nil, err
 		}
@@ -1555,11 +1558,14 @@ func (l *DefaultLocalProvider) RemoteFilterFile(_ *http.Request, resourceURL, pa
 
 	// Check if hostname is github
 	if parsedURL.Host == "github.com" {
-		owner, repo, branch, importPath, err := parseGitHubImportURL(parsedURL.Path, path, githubRemoteBranches)
+		ctx, cancel := context.WithTimeout(context.Background(), remoteFileFetchTimeout)
+		defer cancel()
+
+		owner, repo, branch, importPath, err := parseGitHubImportURL(ctx, parsedURL.Path, path, githubRemoteBranches)
 		if err != nil {
 			return nil, err
 		}
-		ffs, err := githubRepoFilterScan(owner, repo, importPath, branch)
+		ffs, err := githubRepoFilterScan(ctx, owner, repo, importPath, branch)
 		if err != nil {
 			return nil, err
 		}
@@ -2462,27 +2468,30 @@ var githubBaseURL = "https://github.com"
 
 // parseGitHubImportURL reads the owner, repo, branch and path from the path of a GitHub link such as
 // /<owner>/<repo>/tree/<branch>/<path>. A branch name can itself contain slashes (release/v1.2), so when more
-// than one segment follows the repo, the branch is the longest of the repo's branches that those segments start
+// than one segment follows tree or blob, the branch is the longest of the repo's branches that those segments start
 // with, as listed by listBranches. When none matches, or the list can't be read, the first segment is taken as
 // before, so a missing branch still fails at the clone. The branch is left empty when the link names none, and
 // path, when given, wins over the path in the link.
-func parseGitHubImportURL(urlPath, path string, listBranches func(owner, repo string) ([]string, error)) (owner, repo, branch, importPath string, err error) {
+func parseGitHubImportURL(ctx context.Context, urlPath, path string, listBranches func(context.Context, string, string) ([]string, error)) (owner, repo, branch, importPath string, err error) {
 	segments := strings.Split(urlPath, "/")
 	if len(segments) < 3 {
 		return "", "", "", "", fmt.Errorf("malformed URL: url should be of type github.com/<owner>/<repo>/[branch]")
 	}
-	if len(segments) >= 4 && (segments[3] == "tree" || segments[3] == "blob") {
-		segments = append(segments[0:3], segments[4:]...)
-	}
 
 	owner, repo = segments[1], segments[2]
 	rest := segments[3:]
+	hasMarker := len(rest) > 0 && (rest[0] == "tree" || rest[0] == "blob")
+	if hasMarker {
+		rest = rest[1:]
+	}
 
 	branchSegments := 1
 	if len(rest) > 0 && rest[0] != "" {
 		branch = rest[0]
-		if len(rest) > 1 && listBranches != nil {
-			if branches, listErr := listBranches(owner, repo); listErr == nil {
+		if hasMarker && len(rest) > 1 && listBranches != nil {
+			listCtx, cancel := context.WithTimeout(ctx, remoteFileFetchTimeout/2)
+			defer cancel()
+			if branches, listErr := listBranches(listCtx, owner, repo); listErr == nil {
 				ref := strings.Join(rest, "/")
 				for _, b := range branches {
 					if len(b) > len(branch) && (ref == b || strings.HasPrefix(ref, b+"/")) {
@@ -2502,14 +2511,11 @@ func parseGitHubImportURL(urlPath, path string, listBranches func(owner, repo st
 }
 
 // githubRemoteBranches lists the branch names of a GitHub repo without cloning it.
-func githubRemoteBranches(owner, repo string) ([]string, error) {
+func githubRemoteBranches(ctx context.Context, owner, repo string) ([]string, error) {
 	remote := git.NewRemote(memory.NewStorage(), &gitconfig.RemoteConfig{
 		Name: "origin",
 		URLs: []string{fmt.Sprintf("%s/%s/%s", githubBaseURL, owner, repo)},
 	})
-
-	ctx, cancel := context.WithTimeout(context.Background(), remoteFileFetchTimeout)
-	defer cancel()
 
 	refs, err := remote.ListContext(ctx, &git.ListOptions{})
 	if err != nil {
@@ -2532,6 +2538,7 @@ func githubRemoteBranches(owner, repo string) ([]string, error) {
 // but if the path name is like dir1/dir2/** then it will recursively scan all of the directories
 // inside the path. If path is empty then only the root is scanned for patterns/ filters
 func githubRepoPatternScan(
+	ctx context.Context,
 	owner,
 	repo,
 	path,
@@ -2545,7 +2552,6 @@ func githubRepoPatternScan(
 		Repo(repo).
 		Branch(branch).
 		Root(path).
-		Timeout(remoteFileFetchTimeout).
 		MaxFileSize(maxRemoteFileSize).
 		RegisterFileInterceptor(func(f walker.File) error {
 			ext := filepath.Ext(f.Name)
@@ -2572,11 +2578,12 @@ func githubRepoPatternScan(
 			}
 
 			return nil
-		}).Walk()
+		}).WalkContext(ctx)
 	return result, err
 }
 
 func githubRepoFilterScan(
+	ctx context.Context,
 	owner,
 	repo,
 	path,
@@ -2592,7 +2599,6 @@ func githubRepoFilterScan(
 		Repo(repo).
 		Branch(branch).
 		Root(path).
-		Timeout(remoteFileFetchTimeout).
 		MaxFileSize(maxRemoteFileSize).
 		RegisterFileInterceptor(func(f walker.File) error {
 			ext := filepath.Ext(f.Name)
@@ -2620,7 +2626,7 @@ func githubRepoFilterScan(
 
 			return nil
 		}).
-		Walk()
+		WalkContext(ctx)
 
 	return result, err
 }
