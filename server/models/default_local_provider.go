@@ -2488,7 +2488,7 @@ func parseGitHubImportURL(ctx context.Context, urlPath, path string, listBranche
 	branchSegments := 1
 	if len(rest) > 0 && rest[0] != "" {
 		branch = rest[0]
-		if hasMarker && len(rest) > 1 && listBranches != nil {
+		if hasMarker && len(rest) > 1 && rest[1] != "" && listBranches != nil {
 			listCtx, cancel := context.WithTimeout(ctx, remoteFileFetchTimeout/2)
 			defer cancel()
 			if branches, listErr := listBranches(listCtx, owner, repo); listErr == nil {
@@ -2525,7 +2525,7 @@ func githubRemoteBranches(ctx context.Context, owner, repo string) ([]string, er
 	branches := make([]string, 0, len(refs))
 	for _, ref := range refs {
 		if ref.Name().IsBranch() {
-			branches = append(branches, ref.Name().Short())
+			branches = append(branches, strings.TrimPrefix(ref.Name().String(), "refs/heads/"))
 		}
 	}
 	return branches, nil

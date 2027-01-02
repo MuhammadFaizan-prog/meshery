@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -855,10 +856,11 @@ const (
 	// stubReleaseCommit and stubReleaseV12Commit are the heads of the branches release and release/v1.2.
 	stubReleaseCommit    = "3333333333333333333333333333333333333333"
 	stubReleaseV12Commit = "4444444444444444444444444444444444444444"
+	stubBetaCommit       = "5555555555555555555555555555555555555555"
 )
 
-// stubGitHub points GitHub imports at a local git server. Its repo has the default branch main and the branches
-// dev, release and release/v1.2. The returned function gives the commit the clone asked for; the server refuses to send it, so the clone
+// stubGitHub points GitHub imports at a local git server with default branch main.
+// The returned function gives the commit the clone asked for; the server refuses to send it, so the clone
 // ends there. It changes githubBaseURL, so its tests must not run in parallel.
 func stubGitHub(t *testing.T) func() string {
 	t.Helper()
@@ -869,7 +871,8 @@ func stubGitHub(t *testing.T) func() string {
 		pkt(stubDevCommit+" refs/heads/dev\n") +
 		pkt(stubMainCommit+" refs/heads/main\n") +
 		pkt(stubReleaseCommit+" refs/heads/release\n") +
-		pkt(stubReleaseV12Commit+" refs/heads/release/v1.2\n") + "0000"
+		pkt(stubReleaseV12Commit+" refs/heads/release/v1.2\n") +
+		pkt(stubBetaCommit+" refs/heads/release/v1\u00a0beta\n") + "0000"
 
 	var wanted atomic.Value
 	wanted.Store("")
@@ -977,6 +980,7 @@ func TestParseGitHubImportURL(t *testing.T) {
 		{name: "no branch", urlPath: "/owner/repo", list: unexpectedList},
 		{name: "trailing slash", urlPath: "/owner/repo/", list: unexpectedList},
 		{name: "plain branch", urlPath: "/owner/repo/tree/dev", list: unexpectedList, wantBranch: "dev"},
+		{name: "plain branch with trailing slash", urlPath: "/owner/repo/tree/main/", list: unexpectedList, wantBranch: "main"},
 		{name: "markerless branch with a path", urlPath: "/owner/repo/release/v1.2/filters", list: unexpectedList, wantBranch: "release", wantPath: "v1.2/filters"},
 		{name: "plain branch with a path", urlPath: "/owner/repo/tree/dev/filters/a", list: listBranches, wantBranch: "dev", wantPath: "filters/a"},
 		{name: "branch with a slash", urlPath: "/owner/repo/tree/release/v1.2", list: listBranches, wantBranch: "release/v1.2"},
@@ -1011,6 +1015,21 @@ func TestParseGitHubImportURL(t *testing.T) {
 				t.Errorf("path = %q, want %q", path, tc.wantPath)
 			}
 		})
+	}
+}
+
+func TestParseGitHubImportURLNonbreakingSpace(t *testing.T) {
+	stubGitHub(t)
+	link, err := url.Parse("https://github.com/owner/repo/tree/release/v1%C2%A0beta/designs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, branch, path, err := parseGitHubImportURL(t.Context(), link.Path, "", githubRemoteBranches)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if branch != "release/v1\u00a0beta" || path != "designs" {
+		t.Fatalf("got branch %q and path %q, want %q and %q", branch, path, "release/v1\u00a0beta", "designs")
 	}
 }
 
